@@ -1078,35 +1078,83 @@ $('glow').onclick=()=>{
  bloomEnabled=!bloomEnabled;storage.set('glow',bloomEnabled);glowUI();
  if(touch)message(bloomEnabled?'辉光已开启':'辉光已关闭',1300)
 };
-let audioContext,audioGain,song,playing=false,loadingSong=false;
+let audioContext,audioGain,song,decodedSong,decodePromise=null,playing=false,wantMusic=true,loadingSong=false;
 function volume(){
  if(!audioGain)return;
  const t=audioContext.currentTime;
  audioGain.gain.cancelScheduledValues(t);
  audioGain.gain.setTargetAtTime(playing?(open&&!map?.60:.365):0,t,playing?.72:.14)
 }
-$('music').onclick=async()=>{
- if(loadingSong)return;
+function musicUI(){
  const button=$('music');
- try{
-  if(!audioContext){
-   audioContext=new (window.AudioContext||window.webkitAudioContext)();
-   audioGain=audioContext.createGain();audioGain.gain.value=0;audioGain.connect(audioContext.destination)
-  }
-  const resumed=audioContext.resume();
-  if(!song){
-   loadingSong=true;button.setAttribute('aria-busy','true');
+ button.setAttribute('aria-pressed',String(playing));
+ button.dataset.hint=playing?'静音 · One Last Kiss':'播放 One Last Kiss'
+}
+function ensureAudio(){
+ if(!audioContext){
+  audioContext=new (window.AudioContext||window.webkitAudioContext)();
+  audioGain=audioContext.createGain();audioGain.gain.value=0;audioGain.connect(audioContext.destination)
+ }
+ if(!decodePromise){
+  loadingSong=true;$('music').setAttribute('aria-busy','true');
+  decodePromise=(async()=>{
    const raw=atob($('record').textContent.trim()),bytes=new Uint8Array(raw.length);
    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
-   const decoded=await audioContext.decodeAudioData(bytes.buffer);
-   song=audioContext.createBufferSource();song.buffer=decoded;song.loop=true;
-   song.connect(audioGain);song.start()
+   decodedSong=await audioContext.decodeAudioData(bytes.buffer);
+   return decodedSong
+  })().finally(()=>{loadingSong=false;$('music').removeAttribute('aria-busy')});
+  decodePromise.catch(()=>{decodePromise=null})
+ }
+ return decodePromise
+}
+function clearAutoMusic(){
+ for(const evt of ['pointerdown','touchstart','keydown','click'])document.removeEventListener(evt,unlockMusic,true)
+}
+async function startMusic(fromUser=false){
+ if(!wantMusic&&!fromUser)return false;
+ try{
+  const load=ensureAudio();
+  const resumePromise=audioContext.state==='running'?Promise.resolve():audioContext.resume();
+  if(fromUser){
+   await Promise.all([load,resumePromise]);
+  }else{
+   await load;
+   await Promise.race([resumePromise,new Promise(r=>setTimeout(r,250))]);
   }
-  await resumed;playing=!playing;volume();
-  button.setAttribute('aria-pressed',String(playing));button.dataset.hint=playing?'静音 · One Last Kiss':'播放 One Last Kiss';
-  if(!playing)setTimeout(()=>{if(!playing&&!loadingSong&&audioContext.state==='running')audioContext.suspend()},990)
- }catch{message('未能播放 One Last Kiss，请使用支持 AAC 的浏览器并允许播放声音')}
- finally{loadingSong=false;button.removeAttribute('aria-busy')}
+  if(audioContext.state==='running'&&wantMusic){
+   if(!song&&decodedSong){
+    song=audioContext.createBufferSource();song.buffer=decodedSong;song.loop=true;
+    song.connect(audioGain);song.start()
+   }
+   playing=true;volume();musicUI();clearAutoMusic();
+   return true
+  }
+ }catch{
+  if(fromUser)message('未能播放 One Last Kiss，请使用支持 AAC 的浏览器并允许播放声音')
+ }
+ return false
+}
+function unlockMusic(e){
+ if(!wantMusic||playing){clearAutoMusic();return}
+ if(e&&e.target&&e.target.closest&&e.target.closest('#music'))return;
+ startMusic(true)
+}
+for(const evt of ['pointerdown','touchstart','keydown','click'])document.addEventListener(evt,unlockMusic,{passive:true,capture:true});
+function tryWechatMusic(){
+ if(!wantMusic||playing)return;
+ if(window.WeixinJSBridge&&window.WeixinJSBridge.invoke)window.WeixinJSBridge.invoke('getNetworkType',{},()=>startMusic(false));
+ else startMusic(false)
+}
+if(window.WeixinJSBridge)tryWechatMusic();
+else document.addEventListener('WeixinJSBridgeReady',tryWechatMusic,false);
+$('music').onclick=async()=>{
+ if(playing){
+  wantMusic=false;playing=false;clearAutoMusic();volume();musicUI();
+  setTimeout(()=>{if(!playing&&!loadingSong&&audioContext&&audioContext.state==='running')audioContext.suspend()},990);
+  return
+ }
+ wantMusic=true;
+ await startMusic(true)
 };
 function project(x,y,z,rot=angle){
  const q=x*cos(rot)+z*sin(rot),d=z*cos(rot)-x*sin(rot);
@@ -3795,6 +3843,7 @@ function loop(stamp){
  if(!started){
   started=true;lastStamp=0;
   document.body.classList.add('live');
+  startMusic(false);
   setTimeout(()=>$('curtain').hidden=true,920)
  }
 
